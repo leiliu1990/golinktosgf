@@ -27,6 +27,12 @@ node bin/golinktosgf.mjs "https://home.yikeweiqi.com/mobile.html#/new-online-gam
 
 **只导出已终局的对局。** 未终局会明确报错，不会给出半盘棋谱。
 
+**规则与贴目**：棋谱没写明 `RU`/`KM` 时（弈客棋谱库这类个人存档谱常常如此），
+默认补 **中国规则 + 贴 7.5 目** —— 缺 `KM` 的 SGF 各家软件会各猜各的（常见是
+日本规则 6.5），不如写死成实际在用的规则。源数据自己写了的**一律不动**，
+并且 `RU[cn]`、`RU[chinese]` 这类非规范写法会归一成 SGF 标准的 `RU[Chinese]`。
+不想要这个行为：加 `--no-defaults`（库调用传 `{defaults:false}`）。
+
 ## 命令行用法
 
 ```
@@ -75,7 +81,7 @@ GitHub Pages 对静态文件发 `Cache-Control: max-age=600`，浏览器会在 1
 复用旧的 JS。`index.html` 里的模块导入带了版本 query：
 
 ```js
-import { … } from "./src/golinktosgf.js?v=1.5.0";
+import { … } from "./src/golinktosgf.js?v=1.6.0";
 ```
 
 **改了 `src/golinktosgf.js` 就要同时改这里的 `?v=` 和 `src` 里的 `VERSION`**，

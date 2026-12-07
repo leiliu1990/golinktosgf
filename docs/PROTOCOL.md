@@ -112,7 +112,9 @@ GET https://api.yikeweiqi.com/usersgf/detail?id=<id>&type=<type>
 `BlackHeadImgUrl` / `WhiteHeadImgUrl`。
 
 - `Sgf` 是**完整 SGF**，根节点已有 `PB`/`PW`/`EV`/`DT`/`RE`/`SZ`/`AP`。
-- **常常没有 `KM` 和 `RU`**（贴目与规则）。不要编造，缺就缺。
+- **常常没有 `KM` 和 `RU`**（贴目与规则）。本工具默认补成 `Chinese` / `7.5`
+  （`--no-defaults` 可关掉）——缺 `KM` 的 SGF 下游会各猜各的，通常退成日本规则 6.5，
+  反而更错。源里写了的一律不覆盖。
 - `Result` 是上传者手填的自由文本，可能根本不符合 SGF 的 `RE` 规范 ——
   实测样本是 `黑191`（既不是目数也不是手数，含义不明）。归一化后只能确定胜方（`B+`）。
 - `SgfHandsCount` 不可信：实测一局它报 174，实际 173 手。

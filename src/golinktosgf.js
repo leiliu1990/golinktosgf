@@ -12,7 +12,7 @@
  */
 
 /** 构建版本 —— 页面会显示它, 用来确认浏览器加载的不是缓存里的旧版 */
-export const VERSION = "1.5.0";
+export const VERSION = "1.6.0";
 
 /* ────────────────────────── 签名 (弈客两个 HTTP 接口共用) ───────────────────────── */
 
@@ -103,6 +103,47 @@ function sgfRoot(props, extraNodes = "") {
 }
 
 const RULE_SGF = { cn: "Chinese", jp: "Japanese", kr: "Korean" };
+
+/**
+ * 棋谱没写明规则/贴目时填的默认值。
+ *
+ * 为什么要填: 弈客棋谱库这类"个人存档谱"常常只有着手, 没有 RU/KM。
+ * SGF 里缺 KM, 各家软件会各猜各的 (常见是 6.5 日本规则), 分析与数目
+ * 就对不上。与其留空让下游乱猜, 不如写死成这边实际在用的规则。
+ *
+ * 只在源数据确实没有时才填 —— 棋谱自己写了的一律不动。
+ * 不想要这个行为: CLI 加 --no-defaults, 或库调用时传 {defaults:false}。
+ */
+export const DEFAULT_RULE = "Chinese";
+export const DEFAULT_KOMI = 7.5;
+
+/** -> {RU, KM} 补全项; 源里已有的返回空, 调用方据此提示 */
+function ruleDefaults(raw, on) {
+  if (!on) return {};
+  const add = {};
+  if (!/\bRU\[/.test(raw)) add.RU = DEFAULT_RULE;
+  if (!/\bKM\[/.test(raw)) add.KM = DEFAULT_KOMI;
+  return add;
+}
+
+/**
+ * 把 RU[] 的简码换成 SGF 标准写法 (cn -> Chinese)。
+ *
+ * 弈客写的是 RU[cn], 这不是 SGF 规范里的值 —— 下游按规范查表查不到就会
+ * 退回默认 (通常是日本规则)。这个坑我们自己踩过: 一局让 5 子的中国规则棋
+ * 被静默按日本规则分析。归一成标准写法, 信息不变, 但下游不会再猜错。
+ * --no-defaults 时连同这步一起跳过, 保持源数据原样。
+ */
+function normalizeRuleTag(sgf, on) {
+  if (!on) return sgf;
+  return sgf.replace(/\bRU\[([^\]]*)\]/, (m, v) => {
+    const k = String(v).trim().toLowerCase();
+    // 简码 (cn/jp/kr) 与小写全拼 (chinese/...) 都归到规范写法
+    const std = RULE_SGF[k] ||
+      { chinese: "Chinese", japanese: "Japanese", korean: "Korean" }[k];
+    return std ? `RU[${std}]` : m;
+  });
+}
 
 /** 着手数组 -> SGF 正文 (每手一行, 便于 diff) */
 const sgfMoves = (moves) => moves.map(([c, p]) => `;${c}[${p}]`).join("\n");
@@ -224,7 +265,7 @@ function yikeResult(res, endMode) {
   return `${m[1].toUpperCase()}+${margin}`;
 }
 
-async function fetchYikeGame(id) {
+async function fetchYikeGame(id, opts = {}) {
   // 1) 换一个匿名 JWT
   const authRes = await fetch("https://api-new.yikeweiqi.com/v1/user/tpop/authorizations/anonymous", {
     method: "POST",
@@ -276,13 +317,15 @@ async function fetchYikeGame(id) {
   if (abaw && !/\bA[BW]\[/.test(raw)) {
     raw = raw.replace(/^\(\s*;/, "(;" + abaw);
   }
+  const dflt = ruleDefaults(raw, opts.defaults !== false);
+  meta.defaultsApplied = Object.keys(dflt);
   const sgf = patchSgfRoot(raw,
     { GM: 1, FF: 4, CA: "UTF-8", AP: "golinktosgf", SZ: meta.boardSize,
       PB: meta.black, BR: meta.blackRank, PW: meta.white, WR: meta.whiteRank,
       DT: (meta.date || "").slice(0, 10), EV: meta.event, GN: meta.gameName,
-      TM: meta.timeLimit || "" },
+      TM: meta.timeLimit || "", ...dflt },
     meta.result ? { RE: meta.result } : {});
-  return { meta, sgf, moves: parseSgfMoves(raw) };
+  return { meta, sgf: normalizeRuleTag(sgf, opts.defaults !== false), moves: parseSgfMoves(raw) };
 }
 
 /* ──────────────────────────── 来源 2: 弈客直播室 ───────────────────────────── */
@@ -290,7 +333,7 @@ async function fetchYikeGame(id) {
 const sgfProp = (sgf, name, dflt = "") =>
   (String(sgf).slice(0, 600).match(new RegExp(`\\b${name}\\[([^\\]]*)\\]`)) || [, dflt])[1];
 
-async function fetchYikeGolive(id) {
+async function fetchYikeGolive(id, opts = {}) {
   const res = await fetch(`https://api.yikeweiqi.com/v2/golive/dtl?id=${encodeURIComponent(id)}`, {
     headers: await yikeHeaders(),
   }).then((r) => r.json());
@@ -317,16 +360,18 @@ async function fetchYikeGolive(id) {
     url: `https://home.yikeweiqi.com/mobile.html#/golive/room/${live.Id || id}/0/0`,
   };
   // 原样透传 + 补根节点, 保住 Content 里可能带的注解
+  const dflt = ruleDefaults(sgf, opts.defaults !== false);
+  meta.defaultsApplied = Object.keys(dflt);
   const patched = patchSgfRoot(sgf,
     { GM: 1, FF: 4, CA: "UTF-8", AP: "golinktosgf", PB: meta.black, PW: meta.white,
-      DT: meta.date, EV: meta.event, GN: meta.gameName },
+      DT: meta.date, EV: meta.event, GN: meta.gameName, ...dflt },
     meta.result ? { RE: meta.result } : {});
-  return { meta, sgf: patched, moves: parseSgfMoves(sgf) };
+  return { meta, sgf: normalizeRuleTag(patched, opts.defaults !== false), moves: parseSgfMoves(sgf) };
 }
 
 /* ─────────────────────────── 来源 3: 弈客棋谱库 ────────────────────────────── */
 
-async function fetchYikeSgfDetail(id, type = "0") {
+async function fetchYikeSgfDetail(id, type = "0", opts = {}) {
   const q = new URLSearchParams({ id, type });
   const res = await fetch(`https://api.yikeweiqi.com/usersgf/detail?${q}`, {
     headers: await yikeHeaders(),
@@ -358,12 +403,16 @@ async function fetchYikeSgfDetail(id, type = "0") {
   // 原样透传, 只补缺失的根属性; RE 仅在原值非标准且能可靠归一时才覆盖
   const standard = /^([BW]\+|0$)/.test(norm);
   const origRE = sgfProp(raw, "RE", "");
+  const dflt = ruleDefaults(raw, opts.defaults !== false);
+  meta.defaultsApplied = Object.keys(dflt);
+  if (dflt.RU) meta.rule = "cn";
+  if (dflt.KM !== undefined) meta.komi = DEFAULT_KOMI;
   const sgf = patchSgfRoot(raw,
     { GM: 1, FF: 4, CA: "UTF-8", SZ: meta.boardSize, PB: meta.black, PW: meta.white,
       BR: meta.blackRank, WR: meta.whiteRank, DT: meta.date, EV: meta.event,
-      GN: meta.gameName },
+      GN: meta.gameName, ...dflt },
     standard && origRE && !/^([BW]\+|0$)/.test(origRE) ? { RE: norm } : {});
-  return { meta, sgf, moves: parseSgfMoves(raw) };
+  return { meta, sgf: normalizeRuleTag(sgf, opts.defaults !== false), moves: parseSgfMoves(raw) };
 }
 
 /* ──────────────────────────── 来源 4: 新博对弈 ─────────────────────────────── */
@@ -423,7 +472,7 @@ function xinboSocket(gameKey, { timeout = 20000 } = {}) {
   });
 }
 
-async function fetchXinbo(gameKey) {
+async function fetchXinbo(gameKey, opts = {}) {
   const g = await xinboSocket(gameKey);
   const { moves, setup } = parseStepStr(g.StepStr);
   if (!moves.length) throw new Error("该对局还没有着手");
@@ -462,7 +511,7 @@ async function fetchXinbo(gameKey) {
  * 而且 Chrome 连 AES-192 都不支持, 真要算就得手写一份 AES。
  * 若哪天服务端开始校验, 这里就得补上手写的 ECB 实现。
  */
-async function fetchGolaxy(id) {
+async function fetchGolaxy(id, opts = {}) {
   const res = await fetch(`https://api.19x19.com/api/engine/games/shared/${encodeURIComponent(id)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Accept-Language": "zh-cn" },
@@ -492,21 +541,25 @@ async function fetchGolaxy(id) {
     url: `https://m.19x19.com/app/dark/zh/sgf/${res.data.id || id}`,
   };
   // 完整 SGF, 原样透传 + 只补缺失的根属性
+  const dflt = ruleDefaults(raw, opts.defaults !== false);
+  meta.defaultsApplied = Object.keys(dflt);
+  if (dflt.RU) meta.rule = "cn";
+  if (dflt.KM !== undefined) meta.komi = DEFAULT_KOMI;
   const sgf = patchSgfRoot(raw,
-    { GM: 1, FF: 4, CA: "UTF-8", SZ: meta.boardSize, GN: meta.gameName });
-  return { meta, sgf, moves: parseSgfMoves(raw) };
+    { GM: 1, FF: 4, CA: "UTF-8", SZ: meta.boardSize, GN: meta.gameName, ...dflt });
+  return { meta, sgf: normalizeRuleTag(sgf, opts.defaults !== false), moves: parseSgfMoves(raw) };
 }
 
 /* ──────────────────────────────── 统一入口 ──────────────────────────────────── */
 
 /** 链接 -> {sgf, meta, moves}; 任何一步失败都抛带中文说明的 Error */
-export async function fetchGame(url) {
+export async function fetchGame(url, opts = {}) {
   const t = detect(url);
-  const got = t.source === "golaxy" ? await fetchGolaxy(t.id)
-            : t.source === "xinbo" ? await fetchXinbo(t.id)
-            : t.kind === "sgf" ? await fetchYikeSgfDetail(t.id, t.type)
-            : t.kind === "golive" ? await fetchYikeGolive(t.id)
-            : await fetchYikeGame(t.id);
+  const got = t.source === "golaxy" ? await fetchGolaxy(t.id, opts)
+            : t.source === "xinbo" ? await fetchXinbo(t.id, opts)
+            : t.kind === "sgf" ? await fetchYikeSgfDetail(t.id, t.type, opts)
+            : t.kind === "golive" ? await fetchYikeGolive(t.id, opts)
+            : await fetchYikeGame(t.id, opts);
   const { meta, moves, setup = [] } = got;
   if (!moves.length) throw new Error("棋谱里没有着手");
   if (meta.handsCount && meta.handsCount !== moves.length) meta.handsMismatch = meta.handsCount;
