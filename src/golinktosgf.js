@@ -289,11 +289,23 @@ async function fetchYikeGame(id, opts = {}) {
   if (d.status !== "ended" || !String(d.result || "").trim()) {
     throw new NotFinishedError(`状态 ${d.status || "?"}, 已走 ${d.hands_count ?? "?"} 手`);
   }
+  // 联棋（弈客叫「联棋对抗」）一方可以坐多个人，接口按 side_index 给出全部成员。
+  // 实测 #85341773 是 3v3，所以这里不能假设每方只有一人 —— blacks/whites 原样
+  // 带出全部，black/white 仍然取第一人，老调用方的行为不变。
+  const sortSide = (arr) =>
+    [...(arr || [])]
+      .sort((x, y) => (x.side_index ?? 0) - (y.side_index ?? 0))
+      .map((p) => ({ name: p.name || "", grade: p.grade || "", rating: p.rating ?? null }));
+  const blacks = sortSide(d.players?.blacks);
+  const whites = sortSide(d.players?.whites);
   const b = d.players?.blacks?.[0] || {};
   const w = d.players?.whites?.[0] || {};
   const meta = {
     source: "yikeweiqi", kind: "game", id: String(d.id),
     black: b.name || "Black", white: w.name || "White",
+    blacks, whites,
+    /** 一方多于一人即联棋 */
+    isPair: blacks.length > 1 || whites.length > 1,
     blackRank: b.grade || "", whiteRank: w.grade || "",
     blackRating: b.rating ?? null, whiteRating: w.rating ?? null,
     boardSize: d.board_size || 19, komi: d.komi, rule: d.rule, handicap: d.handicap || 0,
