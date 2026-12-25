@@ -29,14 +29,18 @@ if (!target || flag("-h") || flag("--help")) {
   -h, --help   显示本帮助
 
 支持:
-  弈客围棋   .../mobile.html#/new-online-game/<id>
-             .../mobile.html#/online-game/<id>
-             .../mobile.html#/golive/room/<id>/0/0
-  新博对弈   .../golive/index.html?gamekey=<key>
+  弈客围棋   home.yikeweiqi.com/mobile.html#/new-online-game/<id>
+                                          #/online-game/<id>      (旧版路由)
+                                          #/history-game/<id>     (历史对局)
+                                          #/golive/room/<id>/0/0  (直播室)
+                                          #/sgf/detail?id=<id>    (棋谱库)
+  星阵围棋   m.19x19.com/app/dark/zh/sgf/<id>
+  野狐围棋   h5.foxwq.com/yehunewshare/?chessid=<id>
+  新博对弈   weiqi.xinboduiyi.com/golive/index.html?gamekey=<key>
 
 示例:
   golinktosgf "https://home.yikeweiqi.com/mobile.html#/new-online-game/80246918"
-  golinktosgf 80246918 -o game.sgf
+  golinktosgf "https://h5.foxwq.com/yehunewshare/?chessid=1798120028030022317" -o game.sgf
   golinktosgf "https://weiqi.xinboduiyi.com/golive/index.html?gamekey=Local-...-50572" --stdout`);
   process.exit(target ? 0 : 1);
 }

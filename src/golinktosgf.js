@@ -12,7 +12,7 @@
  */
 
 /** 构建版本 —— 页面会显示它, 用来确认浏览器加载的不是缓存里的旧版 */
-export const VERSION = "1.6.0";
+export const VERSION = "1.7.0";
 
 /* ────────────────────────── 签名 (弈客两个 HTTP 接口共用) ───────────────────────── */
 
@@ -54,6 +54,7 @@ const SOURCES = [
     re: /yikeweiqi\.com\/.*#\/(?:new-online-game|online-game|history-game)\/(\d+)/i },
   { source: "xinbo", kind: "live", re: /xinboduiyi\.com\/.*[?&]gamekey=([^&#\s]+)/i },
   { source: "golaxy", kind: "sgf", re: /19x19\.com\/.*\/sgf\/(\d+)/i },
+  { source: "fox", kind: "chess", re: /foxwq\.com\/.*[?&]chessid=(\d+)/i },
 ];
 
 /** 识别链接 -> {source, kind, id}; 认不出抛错 */
@@ -86,7 +87,8 @@ export function detect(url) {
     `无法识别的链接: ${u.slice(0, 80)}${u.length > 80 ? "…" : ""}\n` +
     "支持: 弈客围棋的在线对弈 (#/new-online-game/ 、#/online-game/ 或 #/history-game/)、" +
     "直播室 (#/golive/room/)、棋谱库 (#/sgf/detail?id=)；" +
-    "星阵围棋 (m.19x19.com/…/sgf/<id>)；新博对弈 (?gamekey=)。"
+    "星阵围棋 (m.19x19.com/…/sgf/<id>)；野狐围棋 (h5.foxwq.com/…?chessid=)；" +
+    "新博对弈 (?gamekey=)。"
   );
 }
 
@@ -562,12 +564,121 @@ async function fetchGolaxy(id, opts = {}) {
   return { meta, sgf: normalizeRuleTag(sgf, opts.defaults !== false), moves: parseSgfMoves(raw) };
 }
 
+/* ───────────────────────────── 来源 6: 野狐围棋 ─────────────────────────────── */
+
+const FOX_API = "https://h5.foxwq.com";
+
+/**
+ * 野狐的贴目口径。
+ *
+ * 野狐 SGF 里的 KM 不是目数 —— 一盘中国规则 7.5 目的棋写的是 `KM[375]`
+ * (摘要接口的 komi 字段同样是 375)。直接透传的话, 下游会当成"贴 375 目",
+ * 分析结果毫无意义。
+ *
+ * 换算依据不是猜的: 野狐自己的前端 (pages-Desk chunk, getManualRule) 压根
+ * 不读 KM, 而是按规则和让子重算 ——
+ *   让子 != 0            -> 贴 0 目
+ *   让子 == 0 且 Chinese -> 贴 7.5 目
+ *   让子 == 0 且 其他     -> 贴 6.5 目 (日本规则)
+ * 这里照搬同一口径, 保证导出的谱和野狐 App 里看到的一致。
+ *
+ * 注意这跟 --no-defaults 无关: 这是单位换算, 信息全部来自源数据,
+ * 不是凭空补默认值, 所以任何情况下都要做。
+ */
+export function foxKomi(ruleText, handicap) {
+  if (handicap > 0) return 0;
+  return /chinese/i.test(ruleText) ? 7.5 : 6.5;
+}
+
+/**
+ * 删掉根节点里重复出现的某个属性, 只留第一个。
+ *
+ * 野狐的根节点带两个 AP: `AP[GNU Go:3.8]` 和 `AP[foxwq]`。SGF 规范里同一
+ * 节点的属性不允许重复, 严格一点的解析器 (sgfmill 等) 会直接报错。
+ * 只在根节点范围内动手, 正文一字不改。
+ */
+export function dedupeRootProp(sgf, key) {
+  const text = String(sgf);
+  const open = text.indexOf("(;");
+  if (open < 0) return text;
+  // 根节点 = 到第一个着手/分支为止
+  let end = open + 2;
+  while (end < text.length) {
+    const c = text[end];
+    if (c === "[") { while (end < text.length && text[end] !== "]") { if (text[end] === "\\") end++; end++; } }
+    else if (c === ";" || c === "(" || c === ")") break;
+    end++;
+  }
+  let seen = false;
+  const root = text.slice(open + 2, end).replace(
+    new RegExp(`\\b${key}\\[[^\\]]*\\]`, "g"),
+    (m) => (seen ? "" : ((seen = true), m)));
+  return text.slice(0, open + 2) + root + text.slice(end);
+}
+
+/** 摘要接口: 手数/让子/规则/赛事名。拿不到不算失败, 棋谱本身已经够用 */
+async function foxSummary(id) {
+  try {
+    const r = await fetch(
+      `${FOX_API}/yehuDiamond/chessbook_local/FetchChessSummaryByChessID?with_edu=1&chessid=${encodeURIComponent(id)}&uid=0`,
+      { headers: { "Accept-Language": "zh-cn" } }).then((x) => x.json());
+    return r?.chesslist || null;
+  } catch { return null; }
+}
+
+async function fetchFox(id, opts = {}) {
+  const res = await fetch(
+    `${FOX_API}/yehuDiamond/chessbook_local/YHWQFetchChess?chessid=${encodeURIComponent(id)}`,
+    { headers: { "Accept-Language": "zh-cn" } }).then((r) => r.json());
+  // 失败时 result 是个非 0 错误码 (查无此谱 -> 101200), chess 为空串
+  const raw = String(res?.chess || "").trim();
+  if (!raw) {
+    throw new Error(
+      `取棋谱失败: 野狐返回 result=${res?.result ?? "?"}` +
+      (String(res?.result) === "101200" ? ` —— 查无此谱, 对局号 ${id} 可能不对或棋谱已删除` : ""));
+  }
+
+  const sum = await foxSummary(id);
+  const ruleText = sgfProp(raw, "RU", "");
+  const handicap = Number(sum?.handicap ?? sgfProp(raw, "HA", "0")) || 0;
+  const komi = foxKomi(ruleText, handicap);
+
+  const meta = {
+    source: "fox", kind: "chess", id: String(res.chessid || id),
+    black: sum?.blacknick || sgfProp(raw, "PB", "Black"),
+    white: sum?.whitenick || sgfProp(raw, "PW", "White"),
+    blackRank: sgfProp(raw, "BR", ""), whiteRank: sgfProp(raw, "WR", ""),
+    boardSize: Number(sum?.boardsize || sgfProp(raw, "SZ", "19")) || 19,
+    komi, komiRaw: sgfProp(raw, "KM", ""),   // 原始的 375 这类值, 留个线索
+    rule: /chinese/i.test(ruleText) ? "cn" : /japanese/i.test(ruleText) ? "jp" : ruleText,
+    handicap,
+    date: (sum?.starttime || sgfProp(raw, "DT", "")).slice(0, 10),
+    event: (sum?.title || sgfProp(raw, "EV", "")).trim(),
+    result: sgfProp(raw, "RE", ""), resultText: "", endMode: "",
+    handsCount: Number(sum?.movenum || 0), status: "ended", timeLimit: 0,
+    gameName: `野狐围棋 #${res.chessid || id}`,
+    url: `https://h5.foxwq.com/yehunewshare/?chessid=${res.chessid || id}&boardsize=19`,
+  };
+  // 完整 SGF, 原样透传 + 只补缺失的根属性; KM 是唯一要强制改写的 (单位换算)
+  const dflt = ruleDefaults(raw, opts.defaults !== false);
+  // KM 不算"补的默认值" —— 野狐的贴目一律由 foxKomi 按规则/让子算出, 下面用 override 写
+  meta.defaultsApplied = Object.keys(dflt).filter((k) => k !== "KM");
+  if (dflt.RU) meta.rule = "cn";
+  // 野狐写的是空的 GN[], "已存在就不动"的规则会让它一直空着 —— 空值当没有处理
+  const gn = sgfProp(raw, "GN", "").trim() ? {} : { GN: meta.gameName };
+  const sgf = patchSgfRoot(dedupeRootProp(raw, "AP"),
+    { GM: 1, FF: 4, CA: "UTF-8", SZ: meta.boardSize, ...dflt },
+    { KM: komi, ...gn });
+  return { meta, sgf: normalizeRuleTag(sgf, opts.defaults !== false), moves: parseSgfMoves(raw) };
+}
+
 /* ──────────────────────────────── 统一入口 ──────────────────────────────────── */
 
 /** 链接 -> {sgf, meta, moves}; 任何一步失败都抛带中文说明的 Error */
 export async function fetchGame(url, opts = {}) {
   const t = detect(url);
   const got = t.source === "golaxy" ? await fetchGolaxy(t.id, opts)
+            : t.source === "fox" ? await fetchFox(t.id, opts)
             : t.source === "xinbo" ? await fetchXinbo(t.id, opts)
             : t.kind === "sgf" ? await fetchYikeSgfDetail(t.id, t.type, opts)
             : t.kind === "golive" ? await fetchYikeGolive(t.id, opts)
@@ -582,7 +693,7 @@ export async function fetchGame(url, opts = {}) {
 /** 建议的文件名, 如 "弈客围棋-80246918-黑方名-白方名.sgf" */
 export function suggestFilename(meta) {
   const label = { yikeweiqi: { golive: "弈客直播", sgf: "弈客棋谱", game: "弈客围棋" }[meta.kind] || "弈客围棋",
-                  xinbo: "新博对弈", golaxy: "星阵围棋" }[meta.source] || meta.source;
+                  xinbo: "新博对弈", golaxy: "星阵围棋", fox: "野狐围棋" }[meta.source] || meta.source;
   const safe = (s) => String(s || "").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 24);
   return `${label}-${safe(meta.id)}-${safe(meta.black)}-${safe(meta.white)}.sgf`;
 }
@@ -593,6 +704,7 @@ export const SOURCE_LABEL = {
   "yikeweiqi:sgf": "弈客围棋 · 棋谱库",
   "xinbo:live": "新博对弈",
   "golaxy:sgf": "星阵围棋",
+  "fox:chess": "野狐围棋",
 };
 export const SUPPORTED = SOURCES.map(({ source, kind }) => ({
   source, kind, label: SOURCE_LABEL[`${source}:${kind}`] || `${source}:${kind}`,

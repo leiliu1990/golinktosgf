@@ -19,9 +19,10 @@ node bin/golinktosgf.mjs "https://home.yikeweiqi.com/mobile.html#/new-online-gam
 | 弈客围棋 · 直播室 | `home.yikeweiqi.com/mobile.html#/golive/room/<id>/0/0` | HTTP + 签名头 |
 | 弈客围棋 · 棋谱库 | `home.yikeweiqi.com/mobile.html#/sgf/detail?id=<id>&type=<type>` | HTTP + 签名头 |
 | 星阵围棋 | `m.19x19.com/app/dark/zh/sgf/<id>` | HTTP POST |
+| 野狐围棋 | `h5.foxwq.com/yehunewshare/?chessid=<id>` | HTTP，无鉴权 |
 | 新博对弈 | `weiqi.xinboduiyi.com/golive/index.html?gamekey=<key>` | WebSocket (JSON) |
 
-**请给完整链接。** 各平台的编号都是纯数字（弈客对局号 / 弈客棋谱号 / 星阵棋谱号），
+**请给完整链接。** 各平台的编号都是纯数字（弈客对局号 / 弈客棋谱号 / 星阵棋谱号 / 野狐对局号），
 只给编号无法判断来源，所以这种输入会直接报错而不是去猜。
 例外是新博的 `gamekey`（形如 `Local-…`，非纯数字），可以单独填。
 
@@ -32,6 +33,11 @@ node bin/golinktosgf.mjs "https://home.yikeweiqi.com/mobile.html#/new-online-gam
 日本规则 6.5），不如写死成实际在用的规则。源数据自己写了的**一律不动**，
 并且 `RU[cn]`、`RU[chinese]` 这类非规范写法会归一成 SGF 标准的 `RU[Chinese]`。
 不想要这个行为：加 `--no-defaults`（库调用传 `{defaults:false}`）。
+
+野狐是个例外：它的 `KM[375]` 不是 375 目，而是"3.75 子"的内部写法（= 贴 7.5 目），
+野狐自己的前端都不读这个字段。这属于单位换算而不是补默认值，所以**任何情况下都会
+改写**成目数（让子棋则是 0 目），`--no-defaults` 也一样。原值留在 `--json` 的
+`komiRaw` 里。
 
 ## 命令行用法
 

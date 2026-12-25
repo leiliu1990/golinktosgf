@@ -1,6 +1,6 @@
 # 协议文档
 
-三家站点的对局接口、鉴权方式、棋谱格式，以及实现时踩到的坑。
+四家站点的对局接口、鉴权方式、棋谱格式，以及实现时踩到的坑。
 写给想自己实现一遍的人（或 AI）。所有结论都是实测的，标注了验证日期。
 
 参考实现：[`src/golinktosgf.js`](../src/golinktosgf.js)（零依赖，浏览器与 Node 共用）。
@@ -9,7 +9,7 @@
 
 ## 共性：都是 SPA，抓 HTML 没用
 
-三个站点的对局页都是前端渲染（弈客是 Vue 2 + webpack，新博是 uni-app）。
+这些站点的对局页都是前端渲染（弈客是 Vue 2 + webpack，新博是 uni-app，野狐是 Vue 3 + Vite）。
 页面 HTML 里没有棋谱，必须走它们的数据接口。
 
 ---
@@ -218,6 +218,82 @@ String.fromCharCode(code >= 73 ? code + 31 : code + 32)   // 'I'(73) 是分界
 
 ---
 
+## 6. 野狐围棋 (foxwq)
+
+链接：`h5.foxwq.com/yehunewshare/?chessid=<id>&uid=<uid>&boardsize=19&…`
+（分享链接还会带一堆 `title` / `desc` / `catelog` / `statisticsShareType` 参数，全都用不上。）
+
+```
+GET https://h5.foxwq.com/yehuDiamond/chessbook_local/YHWQFetchChess?chessid=<id>
+    -> {"result":0,"chessid":"…","flag":1,"chess":"(;GM[1]…)","srcuid":"0","trans":""}
+```
+
+- **无鉴权、无签名、不需要 `uid`** —— 只要 `chessid` 一个参数。链接里那个 `uid`
+  是分享者的账号，去掉照样取得到。
+- `chess` 就是完整 SGF（字段在**顶层**，不在 `data` 里）。
+- 判成功看 `chess` 非空，别看 `result` —— 野狐自己的前端就是这么判的
+  （`success: e => { if (e.data.chess) {…} else {…} }`）。查无此谱时
+  `result = 101200` 且 `chess = ""`。
+
+补充元数据（可选，失败不影响取谱）：
+
+```
+GET https://h5.foxwq.com/yehuDiamond/chessbook_local/FetchChessSummaryByChessID?with_edu=1&chessid=<id>&uid=0
+    -> {"result":0,"chesslist":{…}}
+```
+
+给出 `movenum`（手数，用来校验）· `handicap` · `rule`（1 = 中国规则）· `boardsize` ·
+`starttime`（精确到秒，SGF 的 `DT` 只有日期）· `title`（赛事名）· `winner` · `reason`。
+`uid` 传 0 也能拿到。
+
+### 坑一：`KM[375]` 不是 375 目
+
+野狐 SGF 里的 `KM` **不是目数**。一盘中国规则贴 7.5 目的棋，写的是 `KM[375]`
+（摘要接口的 `komi` 字段同样是 `375`）。原样透传下去，KataGo 会按"贴 375 目"分析，
+结果毫无意义 —— 这是必须改写的字段，跟"补默认值"是两回事，所以 `--no-defaults`
+也照改。
+
+换算口径不用猜，照搬野狐前端自己的 `getManualRule()`：
+
+```js
+this.HC = Number(e.rangzi),
+"0" === e.rangzi ? (t = "Chinese" === e.RUText ? 7.5 : 6.5, i = "Chinese" === e.RUText ? 1 : 2) : t = 0
+```
+
+即：
+
+| 让子 (`HA`) | 规则 (`RU`) | 贴目 |
+| --- | --- | --- |
+| 0 | `Chinese` | 7.5 |
+| 0 | 其他（日本规则） | 6.5 |
+| > 0 | 任意 | 0 |
+
+**野狐前端压根不读 `KM`**，自己重算一遍 —— 这本身就说明那个字段不能信。
+
+### 坑二：根节点有两个 `AP`
+
+野狐的根节点同时带 `AP[GNU Go:3.8]` 和 `AP[foxwq]`。SGF 规范不允许同一节点里
+属性重复，严格的解析器（sgfmill 之类）会直接报错。导出前清理掉多余的那个，
+只动根节点，正文一字不改。
+
+其余非标准属性（`RN` 回合数 · `TC`/`TT` 读秒 · `RL`）无害，原样保留。
+
+### 其他
+
+- `RE` 是标准写法（`B+R`），不用像弈客那样做中文结果归一。
+- 让子棋的让子会写成根节点的 `AB[..][..]`。野狐自己的前端解析得并不完整
+  （`playGameToEndSgf` 对 `AB` 只取第一个点），我们走原样透传，让子信息不会丢。
+  **但手上没有野狐让子棋的样本，这条未实测。**
+- 评论/语音是单独接口 `/pcchessManual/getvoice/chessid/<id>`，本工具不取。
+- `chess` 为空时野狐前端会退到 `/openChessManual/getchessIdbygamecode?gamecode=<id>`
+  （把 `chessid` 当对局码再换一次）。实测这个路径在 `h5.foxwq.com` 上是 **404**，
+  所以没有实现，直接报错了事。
+- `share.foxwq.com/ajax/util/GO_SDK.js` 是混淆过的（字符串数组轮转），里面没有
+  取谱需要的东西；真正的代码在懒加载 chunk `assets/pages-Desk-index.<hash>.js`（2.4 MB），
+  主 bundle 里搜不到任何 API 地址。
+
+---
+
 ## CORS：浏览器可以直连，不需要代理
 
 实测（2026-10-26，`Origin: https://leiliu1990.github.io`）：
@@ -229,6 +305,7 @@ String.fromCharCode(code >= 73 ? code + 31 : code + 32)   // 'I'(73) 是分界
 | `api.yikeweiqi.com/v2/golive/dtl` | 204 | `*` | `Allow-Headers` 含 `*` |
 | `api.yikeweiqi.com/usersgf/detail` | 204 | `*` | 同上, 同一网关 |
 | `api.19x19.com/api/engine/games/shared/<id>` | 204 | `*` | 允许 POST 与 `Content-Type` |
+| `h5.foxwq.com/yehuDiamond/chessbook_local/YHWQFetchChess` | 200 | `*` | 2026-12-25 实测；`FetchChessSummaryByChessID` 同上 |
 | `wss://live.xinboduiyi.com:40442/ws` | — | — | **WebSocket 不受 CORS 约束**；证书是 DigiCert 签的，`wss://` 在 HTTPS 页面下无混合内容问题 |
 
 所以一个 GitHub Pages 上的静态页面就能完成全部取谱，无需任何后端。
@@ -237,13 +314,14 @@ String.fromCharCode(code >= 73 ? code + 31 : code + 32)   // 'I'(73) 是分界
 
 ## 一个反复出现的规律
 
-三个站点的客户端都做了签名或加密，但**服务端真正校验的只有一部分**：
+这些站点的客户端都做了签名或加密，但**服务端真正校验的只有一部分**：
 
 | 站点 | 客户端算的 | 服务端实际校验 |
 | --- | --- | --- |
 | 弈客 | `CheckSum`(SHA-1) + `accesstoken`(MD5) + version/platform/uuid/timestamp | **只有 `CheckSum`** |
 | 星阵 | `encrypted` = AES-192-ECB(sgfId) | **完全不校验** |
 | 新博 | 无 | 无 |
+| 野狐 | 无（取谱接口）；AI 报告接口才有 `token = md5(uid + chessid + 固定盐)` | 取谱接口连 `uid` 都不校验 |
 
 先探一遍"哪些字段是真的"，往往能省掉大量实现（这两处分别省掉了在浏览器里
 手写 MD5 和手写 AES-ECB）。方法很简单：把字段逐个乱填或删掉，看返回有没有变。
@@ -256,3 +334,5 @@ String.fromCharCode(code >= 73 ? code + 31 : code + 32)   // 'I'(73) 是分界
 - 弈客的 `#/fir-game/<id>` 与 `#/sgf/ai-fir-game/<id>`（五子棋）—— 接口同形，但记录不是
   围棋 SGF。`detect()` 会明确报错拒绝，而不是让它走进围棋那条路。
 - 私密对局、`reportkey` 流程（弈客 `cmd 17`）、让子局的 `ab_aw` 格式。
+- 野狐的 AI 形势判断（`/jueyiReport/GetWinRateCurve`、`/jueyiReport/HttpJueyiReportResult`）——
+  跟导出 SGF 无关，没有实现。

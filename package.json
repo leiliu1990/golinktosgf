@@ -1,6 +1,6 @@
 {
   "name": "golinktosgf",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "把围棋直播/对局链接转成 SGF 棋谱 —— 零依赖, 浏览器与 Node 共用一份实现",
   "type": "module",
   "main": "src/golinktosgf.js",
@@ -17,7 +17,7 @@
     "index.html"
   ],
   "scripts": {
-    "test": "node test/notfinished.mjs && node test/patchroot.mjs"
+    "test": "node test/notfinished.mjs && node test/patchroot.mjs && node test/fox.mjs"
   },
   "engines": {
     "node": ">=18"
@@ -28,7 +28,8 @@
     "weiqi",
     "sgf",
     "yikeweiqi",
-    "kifu"
+    "kifu",
+    "foxwq"
   ],
   "license": "MIT",
   "repository": {
